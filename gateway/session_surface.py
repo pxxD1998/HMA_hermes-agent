@@ -124,7 +124,18 @@ def surface_turn_note(agent):
     committed = _surface_turn.get()
     if not committed:
         return ''
-    return surface_note(committed, getattr(agent, 'valid_tool_names', None))
+    valid_tool_names = getattr(agent, 'valid_tool_names', None)
+    if committed.get('surface') == 'hud':
+        from tools.tool_search_catalog import TOOL_CALL_NAME
+        if TOOL_CALL_NAME in (valid_tool_names or set()):
+            # Tool search defers the desktop tools by default: they stay callable through the
+            # tool_call bridge, so the HUD note must count them and name the bridge. The TUI path
+            # got exactly this gating in #127701 (312f6bc2fd6); the gateway path kept passing the
+            # direct names only, so the note came out empty for every desktop HUD turn.
+            from agent.prompt_builder import hud_surface_note
+            from agent.tool_executor import _tool_search_scoped_names
+            return hud_surface_note(valid_tool_names, _tool_search_scoped_names(agent))
+    return surface_note(committed, valid_tool_names)
 
 
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
