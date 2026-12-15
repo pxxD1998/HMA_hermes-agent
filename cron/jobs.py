@@ -1371,6 +1371,10 @@ def get_ticker_last_error() -> Optional[str]:
 
 # --- Job CRUD Operations ---
 
+_JOBS_READ_ATTEMPTS = 5
+_JOBS_READ_BACKOFF_SECONDS = 0.2
+
+
 def _parse_jobs_file(jobs_file: Path) -> tuple[Any, bool]:
     """Tolerant jobs.json parse -> ``(data, used_strict_fallback)``: utf-8-sig absorbs a BOM, strict
     failure retries with ``strict=False``. IO/fallback errors propagate (caller decides repair vs
@@ -1394,14 +1398,28 @@ def load_jobs() -> list[dict[str, Any]]:
         _record_load_stamp(None)
         return []
 
-    try:
-        data, _strict_retry = _parse_jobs_file(jobs_file)
-    except OSError as e:
-        logger.error("IOError reading jobs.json: %s", e)
-        raise RuntimeError(f"Failed to read cron database: {e}") from e
-    except Exception as e:
-        logger.error("Failed to auto-repair jobs.json: %s", e)
-        raise RuntimeError(f"Cron database corrupted and unrepairable: {e}") from e
+    # Windows: a concurrent atomic replace or an AV scan can hold jobs.json for a few
+    # milliseconds; a single open() then fails with Permission denied and the whole tick
+    # is skipped (2026-12-15: two PR-watch rounds lost). Retry briefly before giving up.
+    data: Any = None
+    _strict_retry = False
+    for _attempt in range(_JOBS_READ_ATTEMPTS):
+        try:
+            data, _strict_retry = _parse_jobs_file(jobs_file)
+            break
+        except PermissionError as e:
+            if _attempt == _JOBS_READ_ATTEMPTS - 1:
+                logger.error(
+                    "IOError reading jobs.json after %d attempts: %s",
+                    _JOBS_READ_ATTEMPTS, e)
+                raise RuntimeError(f"Failed to read cron database: {e}") from e
+            time.sleep(_JOBS_READ_BACKOFF_SECONDS * (_attempt + 1))
+        except OSError as e:
+            logger.error("IOError reading jobs.json: %s", e)
+            raise RuntimeError(f"Failed to read cron database: {e}") from e
+        except Exception as e:
+            logger.error("Failed to auto-repair jobs.json: %s", e)
+            raise RuntimeError(f"Cron database corrupted and unrepairable: {e}") from e
 
     # Accept the canonical dict, or a bare list (auto-repair); any other top-level shape is
     # corruption. Repair details are logged only by the locked pass (an unlocked pass re-runs
