@@ -1,4 +1,4 @@
-"""``session.delete``: argument checks, the live-session refusal, the profile's db and sessions dir, and
+"""``session.delete``: argument checks, evicting a live session before delete, the profile's db and sessions dir, and
 the onboarding run a deleted chat ends first (moved out of test_tui_gateway_server.py)."""
 
 from pathlib import Path
@@ -50,16 +50,61 @@ def test_session_delete_returns_db_unavailable_when_no_db(monkeypatch):
     assert resp["error"]["data"]["code"] == "storage_locked"
 
 
-def test_session_delete_refuses_active_session(monkeypatch):
-    """Cannot delete a session currently bound to a live TUI session."""
-    called: list[str] = []
+def test_session_delete_evicts_then_deletes_active_session(monkeypatch):
+    """A session currently bound to a live TUI session is evicted (teardown),
+    then deleted on disk instead of refusing with 4023."""
+    events: list[tuple] = []
 
     class _DB(_NoOnboardingRun):
         def delete_session(self, sid, sessions_dir=None, **_kw):
-            called.append(sid)
+            events.append(("delete", sid))
             return True
 
     monkeypatch.setattr(server, "_get_db", lambda: _DB())
+    monkeypatch.setattr(
+        server,
+        "_interrupt_session_turn",
+        lambda sid, session: events.append(("interrupt", sid)) or False,
+    )
+    monkeypatch.setattr(
+        server,
+        "_close_session_by_id",
+        lambda sid, **kw: events.append(("close", sid, kw.get("end_reason"))) or True,
+    )
+    monkeypatch.setitem(server._sessions, "live", {"session_key": "key-live"})
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.delete",
+                "params": {"session_id": "key-live"},
+            }
+        )
+    finally:
+        server._sessions.pop("live", None)
+
+    assert resp.get("result") == {"deleted": "key-live"}, resp
+    assert events == [
+        ("interrupt", "live"),
+        ("close", "live", "tui_delete"),
+        ("delete", "key-live"),
+    ], events
+
+
+def test_session_delete_returns_4023_when_eviction_raises(monkeypatch):
+    """If teardown itself raises, keep 4023 and never delete on disk."""
+
+    class _DB(_NoOnboardingRun):
+        def delete_session(self, *a, **kw):
+            raise AssertionError("delete must not run when eviction fails")
+
+    monkeypatch.setattr(server, "_get_db", lambda: _DB())
+    monkeypatch.setattr(server, "_interrupt_session_turn", lambda sid, session: False)
+
+    def _boom(sid, **kw):
+        raise RuntimeError("agent close hung")
+
+    monkeypatch.setattr(server, "_close_session_by_id", _boom)
     monkeypatch.setitem(server._sessions, "live", {"session_key": "key-live"})
     try:
         resp = server.handle_request(
@@ -74,7 +119,8 @@ def test_session_delete_refuses_active_session(monkeypatch):
 
     assert "error" in resp
     assert resp["error"]["code"] == 4023
-    assert called == [], "delete_session must not be called for active sessions"
+    assert "could not evict active session" in resp["error"]["message"]
+    assert "agent close hung" in resp["error"]["message"]
 
 
 def test_session_delete_fails_closed_when_active_snapshot_raises(monkeypatch):

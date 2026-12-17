@@ -1063,7 +1063,7 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @method("session.delete")
 def _(rid, params: dict) -> dict:
-    """Delete a stored session + transcripts; refused while live here (FK trips on the agent's next flush)."""
+    """Delete a stored session + transcripts; evict a live runtime first instead of refusing (4023)."""
     from agent.onboarding_record import delete_chat
     from gateway.session_ingress_media import native_inputs_root
     from persistence.core.errors import SessionWriteGuarded  # body runs on server.py globals
@@ -1073,8 +1073,27 @@ def _(rid, params: dict) -> dict:
     snapshot, err = _snapshot_sessions(rid)
     if err:
         return err
-    if any(s.get("session_key") == target for _sid, s in snapshot):
-        return _err(rid, 4023, "cannot delete an active session")
+    live = None
+    for sid, session in snapshot:
+        if not session.get("_finalized") and str(session.get("session_key") or "") == target:
+            live = (sid, session)
+            break
+    evicted = False
+    if live is not None:
+        live_sid, live_session = live
+        try:
+            # A client may call session.delete without closing its live transport/chat first
+            # (mobile does exactly this). Interrupt/clear any running turn, then tear down
+            # the live row so the DB delete does not trip FK/ordering guards.
+            _interrupt_session_turn(live_sid, live_session)
+            with _session_resume_lock:
+                evicted = _close_session_by_id(
+                    live_sid,
+                    end_reason="tui_delete",
+                    predicate=lambda current: str(current.get("session_key") or "") == target,
+                )
+        except Exception as e:
+            return _err(rid, 4023, f"could not evict active session: {e}")
     profile_home = _profile_home((params.get("profile") or "").strip() or None)
     with _profile_db(params, writer=True) as db, _persistence_for(db) as persistence:
         if db is None:
@@ -1088,7 +1107,9 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 4023, "cannot delete an active session")
         except Exception as e:
             return _err(rid, 5036, f"delete failed: {e}")
-    return _ok(rid, {"deleted": target}) if deleted else _err(rid, 4007, "session not found")
+    if not deleted and not evicted:
+        return _err(rid, 4007, "session not found")
+    return _ok(rid, {"deleted": target})
 
 
 def _title_read(session: dict, persistence, key: str) -> str:
