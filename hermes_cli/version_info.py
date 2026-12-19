@@ -23,6 +23,7 @@ from typing import Literal, cast
 from hermes_cli.steward import UPDATE_MECHANISMS
 from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli._subprocess_compat import windows_hide_flags
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,7 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
+            timeout=3, cwd=str(repo_dir), check=False, creationflags=windows_hide_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -232,6 +233,7 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
             dirty_result = subprocess.run(
                 status_command, capture_output=True, stdin=subprocess.DEVNULL, text=True,
                 encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir), check=False,
+                creationflags=windows_hide_flags(),
             )
             return dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
         except (OSError, subprocess.SubprocessError):
