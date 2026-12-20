@@ -378,3 +378,20 @@ class TestGenerate:
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
 
+    def test_custom_model_id_with_slash_still_saves_image(self, provider, monkeypatch, tmp_path):
+        """A passthrough gateway model id can contain "/" (issue #173376); the
+        cache write must still land in ``cache/generated/images``."""
+        monkeypatch.setenv("OPENAI_IMAGE_MODEL", "some-provider/openai/gpt-image-2")
+        fake_client = MagicMock()
+        fake_client.images.generate.return_value = _fake_response(b64=_b64_png())
+
+        with _patched_openai(fake_client):
+            result = provider.generate("a cat")
+
+        assert result["success"] is True
+        assert result["model"] == "some-provider/openai/gpt-image-2"
+        saved = Path(result["image"])
+        assert saved.exists()
+        assert saved.parent == tmp_path / "cache" / "generated" / "images"
+        assert saved.read_bytes() == bytes.fromhex(_PNG_HEX)
+

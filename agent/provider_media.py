@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import re
 import uuid
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -36,10 +37,26 @@ def cache_dir(kind: str) -> Path:
     return path
 
 
+_UNSAFE_PREFIX_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_prefix(prefix: str) -> str:
+    """Turn *prefix* into a single filesystem-safe filename component.
+
+    A custom gateway model id can contain ``/`` (``provider/org/gpt-image-2``).
+    Interpolated raw, the slash becomes a directory separator, the write fails
+    and the generated image is thrown away. ``._-`` are kept so ordinary
+    prefixes (``openai_gpt-image-2``) round-trip unchanged; the length bound
+    keeps ``<prefix>_<ts>_<uuid8>.<ext>`` under the 255-byte filename limit.
+    """
+    safe = _UNSAFE_PREFIX_CHARS.sub("_", prefix or "").strip("._-")
+    return safe[:120] or "media"
+
+
 def cache_path(kind: str, prefix: str, extension: str) -> Path:
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     short = uuid.uuid4().hex[:8]
-    return cache_dir(kind) / f"{prefix}_{ts}_{short}.{extension}"
+    return cache_dir(kind) / f"{_safe_prefix(prefix)}_{ts}_{short}.{extension}"
 
 
 def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str) -> Path:

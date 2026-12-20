@@ -162,3 +162,35 @@ def test_save_url_trusted_origin_skips_private_check_on_first_hop_only(monkeypat
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cache_path_sanitizes_slashed_model_id_prefix(monkeypatch, tmp_path):
+    """Custom gateway model ids can contain "/" (``provider/org/gpt-image-2``);
+    the cache file must stay directly in ``cache/<kind>/`` (issue #173376)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    path = provider_media.cache_path(
+        "generated/images", "openai_some-provider/openai/gpt-image-2", "png"
+    )
+
+    assert path.parent == provider_media.cache_dir("generated/images")
+    assert "/" not in path.name and "\\" not in path.name
+    assert path.name.startswith("openai_some-provider_openai_gpt-image-2_")
+    assert path.suffix == ".png"
+
+
+def test_cache_path_prefix_cannot_escape_the_cache_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    path = provider_media.cache_path("generated/images", "../../escape", "png")
+
+    assert path.parent == provider_media.cache_dir("generated/images")
+    assert ".." not in path.name
+
+
+def test_save_b64_with_slashed_prefix_still_writes(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    path = provider_media.save_b64(
+        "generated/images", "aGVsbG8=", prefix="some-provider/openai/gpt-image-2", extension="png"
+    )
+
+    assert path.read_bytes() == b"hello"
+    assert path.parent == provider_media.cache_dir("generated/images")
