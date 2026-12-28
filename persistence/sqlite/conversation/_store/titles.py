@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 from persistence.sqlite._schema import (
-    TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
-    next_title_in_lineage,
+    TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _NUMBERED_TITLE_RE,
+    _TITLE_SOURCE_RANK, _title_rank, next_title_in_lineage,
 )
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _COMPRESSION_CHILD_SQL, _non_continuation_child_sql
@@ -263,7 +263,12 @@ def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
         "SELECT id, title, started_at FROM sessions "
         "WHERE title LIKE ? ESCAPE '\\' ORDER BY started_at DESC",
         (f"{_escape_like(title)} #%",))
-    return numbered[0]["id"] if numbered else (exact["id"] if exact else None)
+    # The LIKE prefix also catches free-form suffixes ("my thread #draft"); only a numeric
+    # " #N" sibling is a numbered continuation (same rule next_title_in_lineage uses).
+    for row in numbered:
+        if _NUMBERED_TITLE_RE.match(row["title"] or ""):
+            return row["id"]
+    return exact["id"] if exact else None
 
 
 def get_next_title_in_lineage(holder: StoreHolder, base_title: str) -> str:

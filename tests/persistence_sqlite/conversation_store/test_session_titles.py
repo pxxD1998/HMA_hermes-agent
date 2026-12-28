@@ -242,6 +242,31 @@ class TestTitleLineage:
         """With no existing sessions, base title is returned as-is."""
         assert get_next_title_in_lineage(db, "my project") == "my project"
 
+    def test_resolve_ignores_non_numeric_hash_suffix(self, db):
+        """Only a numeric ' #N' sibling counts as a continuation; '#draft' must not win (#177981)."""
+        create_session(db, "base", "cli")
+        set_session_title(db, "base", "my thread")
+        create_session(db, "two", "cli")
+        set_session_title(db, "two", "my thread #2")
+        create_session(db, "draft", "cli")
+        set_session_title(db, "draft", "my thread #draft")
+        db._conn.execute("UPDATE sessions SET started_at = 100.0 WHERE id = 'base'")
+        db._conn.execute("UPDATE sessions SET started_at = 200.0 WHERE id = 'two'")
+        db._conn.execute("UPDATE sessions SET started_at = 300.0 WHERE id = 'draft'")
+        db._conn.commit()
+        assert resolve_session_by_title(db, "my thread") == "two"
+
+    def test_resolve_non_numeric_hash_sibling_falls_back_to_exact(self, db):
+        """With no numeric child, a newer ' #draft' sibling must not replace the exact title."""
+        create_session(db, "base", "cli")
+        set_session_title(db, "base", "solo thread")
+        create_session(db, "draft", "cli")
+        set_session_title(db, "draft", "solo thread #draft")
+        db._conn.execute("UPDATE sessions SET started_at = 100.0 WHERE id = 'base'")
+        db._conn.execute("UPDATE sessions SET started_at = 300.0 WHERE id = 'draft'")
+        db._conn.commit()
+        assert resolve_session_by_title(db, "solo thread") == "base"
+
 
 class TestTitleSqlWildcards:
     """Titles containing SQL LIKE wildcards (%, _) must not cause false matches."""
