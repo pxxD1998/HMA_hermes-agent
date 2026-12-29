@@ -68,8 +68,17 @@ def _precheck_lineage(holder: StoreHolder, session_id: str, match_sql: str, para
     return (None if row is None else row[0]), horizon, frozenset(walked)
 
 
-_DELEGATION_DELIVERY_MATCH = ("m.display_kind IN ('async_delegation_complete', 'hidden') AND json_extract(m.display_metadata, "
-                              "'$.delegation_id') = ? AND coalesce(json_extract(m.display_metadata, '$.delivery_notice'), '') = ?")
+def _display_metadata_match(path: str) -> str:
+    """A JSON lookup on ``m.display_metadata`` guarded so one corrupt row reads as no match.
+
+    SQLite evaluates the expression on every candidate row; a bare json_extract raises
+    ``malformed JSON`` for the whole lookup (see _MERGE_DISPLAY_META for the same guard)."""
+    return f"CASE WHEN json_valid(m.display_metadata) THEN json_extract(m.display_metadata, '{path}') END"
+
+
+_DELEGATION_DELIVERY_MATCH = ("m.display_kind IN ('async_delegation_complete', 'hidden') AND "
+                              + _display_metadata_match('$.delegation_id') + " = ? AND coalesce("
+                              + _display_metadata_match('$.delivery_notice') + ", '') = ?")
 
 
 def append_delegation_delivery(holder: StoreHolder, session_id: str, content: str, metadata: dict[str, Any]) -> int:
@@ -87,7 +96,7 @@ def append_completion_note(holder: StoreHolder, session_id: str, admission_id: s
     """Record an unviewed completion's note once, keyed by its admission (stored as ``completion_admission``)."""
     return _append_detached_result(holder,
         session_id, content, display_kind, {**metadata, "completion_admission": admission_id},
-        "json_extract(m.display_metadata, '$.completion_admission') = ?", (admission_id,))
+        _display_metadata_match('$.completion_admission') + " = ?", (admission_id,))
 
 
 def _append_detached_result(holder: StoreHolder, session_id: str, content: str, display_kind: str, metadata: dict[str, Any],
